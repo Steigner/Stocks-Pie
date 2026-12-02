@@ -35,6 +35,8 @@ interface PortfolioContextValue {
     minOrder: number,
     currency: string,
   ) => void;
+  /** Sets the price of one share of a position; 0 removes it. */
+  setSharePrice: (ticker: string, price: number) => void;
   confirmRound: (plan: PurchasePlan) => void;
   deleteRound: (id: string) => void;
 }
@@ -169,6 +171,10 @@ export function PortfolioProvider({
     [],
   );
 
+  const setSharePrice = useCallback((ticker: string, price: number) => {
+    dispatch({ type: 'sharePriceSet', ticker, price });
+  }, []);
+
   const confirmRound = useCallback((plan: PurchasePlan) => {
     dispatch({ type: 'roundConfirmed', plan, on: todayIso() });
   }, []);
@@ -189,6 +195,7 @@ export function PortfolioProvider({
       isPreview: store instanceof MemoryPortfolioStore,
       connect,
       savePositions,
+      setSharePrice,
       confirmRound,
       deleteRound,
     }),
@@ -203,6 +210,7 @@ export function PortfolioProvider({
       store,
       connect,
       savePositions,
+      setSharePrice,
       confirmRound,
       deleteRound,
     ],

@@ -66,6 +66,11 @@ const english = {
     'The app splits the whole amount to get you as close to your targets as possible.',
   belowMinimum: (amount: string, minimum: string) =>
     `${amount} is less than the minimum order of ${minimum}. Keep it for next time.`,
+  sharePrices: (count: number) =>
+    count === 0 ? 'Share prices' : `Share prices (${count})`,
+  sharePricesHelp: (currency: string) =>
+    `For brokers that sell whole shares only. Type the price of one share in ${currency}, and the app remembers it.`,
+  leftover: (amount: string) => `${amount} stays with you. Keep it for next time.`,
   buying: 'Buying',
   positionCount: (count: number) =>
     `${count} ${count === 1 ? 'position' : 'positions'}`,
@@ -75,6 +80,12 @@ const english = {
   sendOrders: 'Send these orders',
   orderDetail: (current: string, projected: string, target: string) =>
     `${current} to ${projected}, target ${target}`,
+  shares: (count: number, price: string) =>
+    `${count} ${count === 1 ? 'share' : 'shares'} at ${price}`,
+  waiting: (count: number) => `Wait (${count})`,
+  wait: 'Wait',
+  waitingNote: (price: string) =>
+    `A share costs ${price}. Save up or wait for a bigger deposit.`,
   skipped: (count: number) => `Skipped this time (${count})`,
   skippedHelp: (minimum: string) =>
     `These are on target already, or a ${minimum} order would overshoot them. They go first next time.`,
@@ -96,6 +107,7 @@ const english = {
     duplicateTicker: 'Each ticker can only be used once.',
     positiveTarget: 'Every target needs to be more than 0%.',
     negativeHolding: "A holding can't be negative.",
+    invalidPrice: 'A share price must be a whole number above 0.',
     emptyPortfolio: 'Add at least one position.',
   },
 };
@@ -170,6 +182,10 @@ const czech: typeof english = {
     'Aplikace rozdělí celou částku tak, aby se portfolio co nejvíce přiblížilo cílovým podílům.',
   belowMinimum: (amount, minimum) =>
     `${amount} nestačí na nejmenší nákup ${minimum}. Nechte částku na příště.`,
+  sharePrices: (count) => (count === 0 ? 'Ceny akcií' : `Ceny akcií (${count})`),
+  sharePricesHelp: (currency) =>
+    `Pro brokery, kteří prodávají jen celé akcie. Zadejte cenu jedné akcie v ${currency}, aplikace si ji zapamatuje.`,
+  leftover: (amount) => `${amount} vám zůstává. Nechte částku na příště.`,
   buying: 'Nákup',
   positionCount: (count) => `${count} ${count >= 1 && count <= 4 ? 'pozice' : 'pozic'}`,
   drift: 'Odchylka',
@@ -178,6 +194,11 @@ const czech: typeof english = {
   sendOrders: 'Zadejte tyto pokyny',
   orderDetail: (current, projected, target) =>
     `z ${current} na ${projected}, cíl ${target}`,
+  shares: (count, price) => `${count}\u00a0ks po ${price}`,
+  waiting: (count) => `Počkejte (${count})`,
+  wait: 'Počkejte',
+  waitingNote: (price) =>
+    `Akcie stojí ${price}. Našetřete si, nebo počkejte na vyšší vklad.`,
   skipped: (count) => `Tentokrát vynecháno (${count})`,
   skippedHelp: (minimum) =>
     `Tyto pozice už mají cílový podíl, nebo by ho nákup za ${minimum} překročil. Příště dostanou přednost.`,
@@ -197,6 +218,7 @@ const czech: typeof english = {
     duplicateTicker: 'Každý ticker lze použít jen jednou.',
     positiveTarget: 'Každý cílový podíl musí být větší než 0\u00a0%.',
     negativeHolding: 'Hodnota pozice nemůže být záporná.',
+    invalidPrice: 'Cena akcie musí být celé číslo větší než 0.',
     emptyPortfolio: 'Přidejte alespoň jednu pozici.',
   },
 };

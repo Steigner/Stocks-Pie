@@ -8,6 +8,12 @@ export interface Position {
   readonly targetPct: number;
   /** Current market value of the holding, in whole units of the portfolio currency. */
   readonly holding: number;
+  /**
+   * Price of one share, in whole units of the portfolio currency. Set only when
+   * the broker sells whole shares, which makes every order a multiple of it.
+   * Kept from the last time, and changed on the Invest screen, not in the editor.
+   */
+  readonly price?: number;
 }
 
 /** What one position does with this round's money. */
@@ -18,6 +24,10 @@ export interface PositionPlan {
   readonly holding: number;
   /** Amount to send to the broker now; 0 when the position is skipped. */
   readonly buy: number;
+  /** Price of one share; absent when the position is bought by amount. */
+  readonly price?: number;
+  /** Has a share price and is below target, yet gets nothing: no whole share fits. */
+  readonly waiting: boolean;
   /** Share of the portfolio held before this round. */
   readonly currentPct: number;
   /** Share of the portfolio after the purchase. */
@@ -35,7 +45,7 @@ export interface PurchasePlan {
   readonly positions: readonly PositionPlan[];
   /** Sum sent to the broker. */
   readonly invested: number;
-  /** Budget that stays on the account; non-zero only below the minimum order. */
+  /** Budget that stays on the account: below the minimum order, or what whole shares leave. */
   readonly leftover: number;
   /** Share of the portfolio sitting in the wrong position before the purchase. */
   readonly driftBeforePct: number;
@@ -43,9 +53,14 @@ export interface PurchasePlan {
   readonly driftAfterPct: number;
 }
 
-/** Positions this round buys nothing of. */
+/** Positions this round buys nothing of, and that are not waiting for a bigger budget. */
 export function skippedPositions(plan: PurchasePlan): readonly PositionPlan[] {
-  return plan.positions.filter((position) => position.buy === 0);
+  return plan.positions.filter((position) => position.buy === 0 && !position.waiting);
+}
+
+/** Positions that must wait for a bigger budget before a whole share fits. */
+export function waitingPositions(plan: PurchasePlan): readonly PositionPlan[] {
+  return plan.positions.filter((position) => position.waiting);
 }
 
 /** Positions this round buys something of. */
@@ -91,6 +106,7 @@ export class PortfolioValidationError extends Error {
             | 'duplicateTicker'
             | 'positiveTarget'
             | 'negativeHolding'
+            | 'invalidPrice'
             | 'emptyPortfolio';
         }
       | { readonly code: 'targetsTotal'; readonly totalPct: number },

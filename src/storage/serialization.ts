@@ -10,8 +10,10 @@ const CURRENCY_CODE = /^[A-Z]{3}$/;
  * Version 1 (no `version` field) keyed a round's buys by position name.
  * Versions 1 and 2 suffixed amount fields with `Czk`, whatever the currency,
  * and logged each round's budget.
+ * Version 4 added the optional share `price` of a position, so older files load
+ * as they are, and an older app refuses a newer file instead of dropping prices.
  */
-const FILE_VERSION = 3;
+const FILE_VERSION = 4;
 
 /** Raised when a saved portfolio file exists but cannot be read. */
 export class StoreError extends Error {
@@ -40,6 +42,15 @@ function asNumber(value: unknown, context: string): number {
     throw new StoreError(`Expected a number for ${context}.`);
   }
   return value;
+}
+
+/** A share price the screen could never have written, so editing the file by hand broke it. */
+function asSharePrice(value: unknown, context: string): number {
+  const price = asNumber(value, context);
+  if (!Number.isInteger(price) || price <= 0) {
+    throw new StoreError(`Expected a whole number above 0 for ${context}.`);
+  }
+  return price;
 }
 
 function asArray(value: unknown, context: string): unknown[] {
@@ -75,6 +86,9 @@ function parsePortfolio(raw: unknown): Portfolio {
       ticker: asString(record.ticker, `positions[${index}].ticker`),
       targetPct: asNumber(record.targetPct, `positions[${index}].targetPct`),
       holding: asNumber(record[holdingKey], `positions[${index}].${holdingKey}`),
+      ...(record.price === undefined
+        ? {}
+        : { price: asSharePrice(record.price, `positions[${index}].price`) }),
     };
   });
 

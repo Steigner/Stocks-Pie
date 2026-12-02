@@ -7,6 +7,7 @@ import {
   emptyPortfolio,
   normalizeTargets,
   replacePositions,
+  withSharePrice,
 } from './portfolio';
 import type { Portfolio, Position } from './types';
 
@@ -28,6 +29,27 @@ describe('emptyPortfolio', () => {
     expect(portfolio.positions).toEqual([]);
     expect(portfolio.rounds).toEqual([]);
     expect(portfolio.currency).toBe(DEFAULT_CURRENCY);
+  });
+});
+
+describe('withSharePrice', () => {
+  it('sets the price of one position and leaves the others alone', () => {
+    const portfolio = portfolioWith(TWO_WAY_PORTFOLIO);
+
+    const updated = withSharePrice(portfolio, 'AAA', 3_000);
+
+    expect(updated.positions[0]).toEqual({ ...TWO_WAY_PORTFOLIO[0], price: 3_000 });
+    expect(updated.positions[1]).toBe(portfolio.positions[1]);
+    expect(updated.rounds).toBe(portfolio.rounds);
+  });
+
+  it('removes the price when it is cleared', () => {
+    const priced = withSharePrice(portfolioWith(TWO_WAY_PORTFOLIO), 'AAA', 3_000);
+
+    const cleared = withSharePrice(priced, 'AAA', 0);
+
+    expect(cleared.positions[0]).toEqual(TWO_WAY_PORTFOLIO[0]);
+    expect('price' in cleared.positions[0]!).toBe(false);
   });
 });
 
@@ -58,6 +80,23 @@ describe('applyPurchases', () => {
     );
     expect(Object.values(logged.buys).every((amount) => amount > 0)).toBe(true);
     expect(logged.id).toBeTruthy();
+  });
+
+  it('keeps the share price of a position it bought', () => {
+    const portfolio = portfolioWith([
+      { name: 'A', ticker: 'AAA', targetPct: 100.0, holding: 0, price: 3_000 },
+    ]);
+    const plan = planPurchases(portfolio.positions, 10_000, MIN_ORDER);
+
+    const updated = applyPurchases(portfolio, plan, '2026-08-31');
+
+    expect(updated.positions[0]).toEqual({
+      name: 'A',
+      ticker: 'AAA',
+      targetPct: 100.0,
+      holding: 9_000,
+      price: 3_000,
+    });
   });
 
   it('matches positions by ticker, so a renamed position keeps its holding', () => {

@@ -1,4 +1,9 @@
-import { applyPurchases, deleteRoundById, replacePositions } from '../domain/portfolio';
+import {
+  applyPurchases,
+  deleteRoundById,
+  replacePositions,
+  withSharePrice,
+} from '../domain/portfolio';
 import type { Portfolio, Position, PurchasePlan } from '../domain/types';
 
 type PortfolioAction =
@@ -9,6 +14,7 @@ type PortfolioAction =
       minOrder: number;
       currency: string;
     }
+  | { type: 'sharePriceSet'; ticker: string; price: number }
   | { type: 'roundConfirmed'; plan: PurchasePlan; on: string }
   | { type: 'roundDeleted'; id: string };
 
@@ -24,6 +30,8 @@ export function portfolioReducer(
         state &&
         replacePositions(state, action.positions, action.minOrder, action.currency)
       );
+    case 'sharePriceSet':
+      return state && withSharePrice(state, action.ticker, action.price);
     case 'roundConfirmed':
       return state && applyPurchases(state, action.plan, action.on);
     case 'roundDeleted':

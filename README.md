@@ -58,8 +58,15 @@ Its share would be 2,000, which is below the 5,000 minimum. Buying 5,000 would
 overshoot it, so it waits for the next deposit instead. If your broker has no
 minimum fee, set the minimum to 0.
 
+Some brokers only sell whole shares. For those positions, open "Share prices"
+under the deposit on the Invest tab and type in the price of one share. The app
+remembers it for next time. It then buys whole shares only and tells you how many. If
+not even one share fits your deposit, the position says "Wait" and the deposit goes
+to the others. What whole shares can't use stays with you for next time.
+
 Under the hood it uses water filling and a branch-and-bound search. Tests check
-it against a brute-force search on 120 random portfolios.
+it against a brute-force search on 120 random portfolios, with and without share
+prices.
 
 ## Your data
 
@@ -69,8 +76,8 @@ The same file works on every device, so you can copy it from one to another. The
 Android app doesn't even have permission to go online. The web preview keeps
 everything in your browser's memory.
 
-Keep in mind that the app doesn't know stock prices. Update your holdings
-yourself when the market moves. It also doesn't handle fees or taxes.
+Keep in mind that the app doesn't know stock prices. Update your holdings and
+share prices yourself when the market moves. It also doesn't handle fees or taxes.
 
 ## Development
 
