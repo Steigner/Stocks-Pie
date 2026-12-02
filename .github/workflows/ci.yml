@@ -1,34 +1,19 @@
 name: CI
 
-# Changes to the LICENSE, the Android check script and the native code in
-# src-tauri are not read by any step below, so they do not start a run. The JSON
-# files in src-tauri stay in, because Prettier checks them. Everything else, a
-# new folder included, does start one.
+# Every pull request runs, whatever it changes, so a required check never waits
+# for a run that a path filter skipped.
 on:
   pull_request:
-    paths:
-      - '**'
-      - '!LICENSE'
-      - '!.github/android-check.sh'
-      - '!src-tauri/**'
-      - 'src-tauri/*.json'
-      - 'src-tauri/capabilities/*.json'
   push:
     branches: [main]
-    paths:
-      - '**'
-      - '!LICENSE'
-      - '!.github/android-check.sh'
-      - '!src-tauri/**'
-      - 'src-tauri/*.json'
-      - 'src-tauri/capabilities/*.json'
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A newer push to a pull request makes the older run pointless. Runs on main
-# are never cancelled, so the last one always reaches the deploy.
+# A newer push to a pull request cancels the older run. On main a run that has
+# started always finishes, so a deploy is never cut off. One still waiting is
+# replaced by a newer one, which carries the later commit anyway.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
