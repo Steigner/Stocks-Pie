@@ -12,16 +12,16 @@
  * Realistic portfolios settle in a few dozen nodes; a node budget stops the
  * search on degenerate ones, where it falls back on the best set found.
  *
- * A position with a share price is only bought in whole shares, rounded down
- * once a funded set is scored.
+ * A position with a share price is only bought in whole shares, and the
+ * search branches on how many. Whole shares can leave money unspent, so every
+ * plan is measured against the portfolio plus the whole deposit: money left
+ * over counts as off target, which keeps the bound valid.
  */
 import type { Position, PositionPlan, PurchasePlan } from './types';
 import { PortfolioValidationError } from './types';
 
 const TARGET_SUM_TOLERANCE = 0.01;
 const NODE_BUDGET = 20_000;
-/** Keeps float noise from rounding a purchase of exactly N shares down to N - 1. */
-const SHARE_TOLERANCE = 1e-9;
 
 /** Precomputed inputs shared by every candidate funded set. Exported for tests only. */
 export interface Problem {
@@ -233,12 +233,12 @@ export function driftPct(
  *
  * Never sells and only ever places orders of at least `minOrder`. It spends
  * the whole budget once that clears `minOrder`, unless positions with a share
- * price are all that can take it: they only take whole shares, so what does
- * not fit stays unspent. Only positions still below target once the deposit
- * is counted are candidates, even where topping up one already on target
- * would score better. Positions left out of this round simply stay
- * underweight, which makes them first in line next time. Those with a share
- * price that get nothing despite being below target are marked as waiting.
+ * price are all it buys: they only take whole shares, and it keeps the money
+ * that no further share would put to better use. Only positions still below
+ * target once the deposit is counted are candidates, even where topping up one
+ * already on target would score better. Positions left out of this round
+ * simply stay underweight, which makes them first in line next time. Those
+ * with a share price that the whole deposit cannot buy are marked as waiting.
  *
  * @param positions - The portfolio, already checked by `validatePositions`.
  * @param budget - Whole units being invested this round.
@@ -278,7 +278,10 @@ export function planPurchases(
   const buys = search(problem, totalValue);
   const waiting = positions.map(
     (position, index) =>
-      position.price !== undefined && underweight.includes(index) && buys[index] === 0,
+      position.price !== undefined &&
+      underweight.includes(index) &&
+      buys[index] === 0 &&
+      minimumOrder(problem, index) > budget,
   );
   return buildPlan(positions, buys, budget, waiting);
 }
@@ -295,31 +298,42 @@ function minimumOrder(problem: Problem, index: number): number {
 }
 
 /**
- * Finds the funded set that fits the target best, by branch and bound.
+ * Finds the purchases that fit the target best, by branch and bound.
  *
- * Walks the fund-or-skip decision tree depth first, most underweight
- * position first. At every node the minimum-order rule is dropped for the
- * positions not yet decided and the resulting water fill is scored; because
- * that is a relaxation, no solution below the node can beat it, so a node
- * scoring worse than the best solution so far is cut away.
+ * Walks the decision tree depth first. First every position is funded or
+ * skipped, dearer shares first, then the most underweight. Then each funded
+ * position with a share price gets its number of shares, dearest first. At
+ * every node the rules not applied yet are dropped (the minimum order for
+ * undecided positions, whole shares for uncounted ones) and the resulting
+ * water fill is scored; because that is a relaxation, no plan below the node
+ * can beat it, so a node scoring worse than the best plan so far is cut away.
  *
- * The bound assumes the whole budget gets spent, which whole shares do not
- * guarantee: a plan that spends less can beat the relaxation. A pool holding a
- * position with a share price is therefore searched without cutting, until the
- * node budget runs out.
+ * The plans are searched in two parts, each with the tighter relaxation that
+ * holds for it: those that buy only shares, which may keep money, and those
+ * that fund a position without a price, which spend the whole budget.
+ *
+ * Share counts are tried outward from the relaxed optimum. The relaxation is
+ * convex in the count, so once one count is cut away, every count further out
+ * on that side would be too. Counting the dearest shares first leaves only
+ * cheaper ones open below, so few counts come close enough to need a try.
  */
 function search(problem: Problem, totalValue: number): number[] {
   const gap = (index: number): number =>
     (problem.weights[index]! / 100) * totalValue - problem.holdings[index]!;
-  const order = [...problem.pool].sort((a, b) => gap(b) - gap(a));
+  const shareCost = (index: number): number => problem.prices[index] ?? 0;
+  const order = [...problem.pool].sort(
+    (a, b) => shareCost(b) - shareCost(a) || gap(b) - gap(a),
+  );
+  const byAmount = order.filter((index) => problem.prices[index] === undefined);
+  const byShares = order.filter((index) => problem.prices[index] !== undefined);
   const affordable = Math.floor(problem.budget / problem.minOrder);
-  const bounded = order.every((index) => problem.prices[index] === undefined);
+  const noShares = problem.weights.map(() => 0);
 
-  let bestBuys: number[] = problem.weights.map(() => 0);
+  let bestBuys = noShares;
   let bestScore = Infinity;
 
-  for (let size = 1; size <= Math.min(order.length, affordable); size += 1) {
-    const { buys, score } = evaluate(problem, order.slice(0, size));
+  for (let size = 1; size <= Math.min(byAmount.length, affordable); size += 1) {
+    const { buys, score } = evaluate(problem, noShares, byAmount.slice(0, size));
     if (buys !== null && score < bestScore) {
       bestBuys = buys;
       bestScore = score;
@@ -328,138 +342,209 @@ function search(problem: Problem, totalValue: number): number[] {
 
   let nodeBudget = NODE_BUDGET;
 
-  function explore(depth: number, funded: readonly number[]): void {
-    nodeBudget -= 1;
-    if (nodeBudget < 0) {
-      return;
-    }
-    const relaxed = fill(problem, funded, order.slice(depth));
-    if (
-      relaxed === null ||
-      (bounded && trackingError(problem.weights, relaxed) >= bestScore)
-    ) {
-      return;
-    }
-    if (depth === order.length) {
-      const { buys, score } = evaluate(problem, funded);
-      if (buys !== null && score < bestScore) {
-        bestBuys = buys;
-        bestScore = score;
+  /** Searches the plans `decisions` can make, relaxed as `fill` does for `keepsMoney`. */
+  function walk(decisions: readonly number[], keepsMoney: boolean): void {
+    /**
+     * Funds or skips the position at `depth`, or once all are decided, counts
+     * the shares of the next funded one. Returns false when the node is
+     * infeasible or cut away.
+     */
+    function explore(
+      depth: number,
+      shares: readonly number[],
+      funded: readonly number[],
+    ): boolean {
+      nodeBudget -= 1;
+      if (nodeBudget < 0) {
+        return false;
       }
-      return;
+      const relaxed = fill(problem, shares, funded, decisions.slice(depth), keepsMoney);
+      if (relaxed === null || distance(problem, relaxed) >= bestScore) {
+        return false;
+      }
+
+      if (depth < decisions.length) {
+        const index = decisions[depth]!;
+        const fund = () =>
+          funded.length < affordable && explore(depth + 1, shares, [...funded, index]);
+        const skip = () => explore(depth + 1, shares, funded);
+        // The likelier choice first, so a good plan turns up early and cuts more.
+        if (
+          relaxed[index]! - problem.holdings[index]! <
+          minimumOrder(problem, index) / 2
+        ) {
+          skip();
+          fund();
+        } else {
+          fund();
+          skip();
+        }
+        return true;
+      }
+
+      if (!keepsMoney && funded.every((other) => problem.prices[other] !== undefined)) {
+        // Buys only shares, which the other part searches.
+        return false;
+      }
+      const index = funded.find((other) => problem.prices[other] !== undefined);
+      if (index === undefined) {
+        const { buys, score } = evaluate(problem, shares, funded);
+        if (buys !== null && score < bestScore) {
+          bestBuys = buys;
+          bestScore = score;
+        }
+        return true;
+      }
+
+      const price = problem.prices[index]!;
+      const rest = funded.filter((other) => other !== index);
+      const buying = (count: number) =>
+        shares.map((amount, other) => (other === index ? count * price : amount));
+      const fewest = minimumOrder(problem, index) / price;
+      const closest = Math.max(
+        fewest,
+        Math.floor((relaxed[index]! - problem.holdings[index]!) / price),
+      );
+      let count = closest;
+      while (count >= fewest && explore(depth, buying(count), rest)) {
+        count -= 1;
+      }
+      count = closest + 1;
+      while (explore(depth, buying(count), rest)) {
+        count += 1;
+      }
+      return true;
     }
-    if (funded.length < affordable) {
-      explore(depth + 1, [...funded, order[depth]!]);
-    }
-    explore(depth + 1, funded);
+
+    explore(0, noShares, []);
   }
 
-  explore(0, []);
+  // Plans that spend everything usually fit best, and finding them first cuts
+  // most of the other part away.
+  if (byAmount.length > 0) {
+    walk(order, false);
+  }
+  if (byShares.length > 0) {
+    walk(byShares, true);
+  }
   return bestBuys;
 }
 
 /**
- * Water-fills the budget, holding undecided positions to no minimum.
+ * Water-fills the money that the shares bought so far leave, holding
+ * undecided positions to no minimum.
  *
- * @returns The resulting value per position, or null when the funded
- * positions cannot all clear the minimum within the budget.
+ * @param shares - Amount bought per position in whole shares, 0 for the rest.
+ * @param funded - Positions bought for an amount not settled yet: those
+ * without a share price, and those with one whose shares are not counted
+ * yet. Each must clear its minimum order.
+ * @param keepsMoney - Whether the plans relaxed may keep money. If so, no
+ * position is filled past its target, as money spent there would score worse
+ * than money kept. If not, the whole budget is spread.
+ * @returns The resulting value per position, or null when nothing is bought,
+ * or the shares and the funded positions' minimum orders cost more than the
+ * budget.
  */
 function fill(
   problem: Problem,
+  shares: readonly number[],
   funded: readonly number[],
   undecided: readonly number[],
+  keepsMoney: boolean,
 ): number[] | null {
-  const participants = [...funded, ...undecided];
-  if (participants.length === 0) {
+  const open = [...funded, ...undecided];
+  const spent = sum(shares);
+  if (spent > problem.budget || (open.length === 0 && spent === 0)) {
     return null;
   }
 
+  const values = problem.holdings.map((holding, index) => holding + shares[index]!);
   const fundedSet = new Set(funded);
-  const floors = participants.map(
+  const floors = open.map(
     (index) =>
-      problem.holdings[index]! +
-      (fundedSet.has(index) ? minimumOrder(problem, index) : 0),
+      values[index]! + (fundedSet.has(index) ? minimumOrder(problem, index) : 0),
   );
-  const total =
-    sum(participants.map((index) => problem.holdings[index]!)) + problem.budget;
+  const total = sum(open.map((index) => values[index]!)) + problem.budget - spent;
   if (sum(floors) > total) {
     return null;
   }
 
+  const totalValue = sum(problem.holdings) + problem.budget;
   const filled = waterFill(
-    participants.map((index) => problem.weights[index]!),
+    open.map((index) => problem.weights[index]!),
     floors,
-    total,
+    keepsMoney
+      ? Math.min(
+          total,
+          sum(
+            open.map((index, rank) =>
+              Math.max(floors[rank]!, (problem.weights[index]! / 100) * totalValue),
+            ),
+          ),
+        )
+      : total,
   );
-  const values = [...problem.holdings];
-  participants.forEach((index, position) => {
-    values[index] = filled[position]!;
+  open.forEach((index, rank) => {
+    values[index] = filled[rank]!;
   });
   return values;
 }
 
 /**
- * Scores a fully decided funded set, or reports it as infeasible.
+ * Scores a fully decided plan, or reports it as infeasible.
  *
- * Exported (with {@link Problem} and {@link trackingError}) for the
- * exhaustive-search parity test.
+ * Exported (with {@link Problem}) for the exhaustive-search parity test.
  *
+ * @param shares - Amount bought per position in whole shares, 0 for the rest.
+ * @param funded - Positions without a share price that split the money left.
  * @returns The whole-unit purchase per position and its chi-square distance
- * to the target weights, or `{buys: null, score: Infinity}` when the set
- * cannot be funded with every order clearing its minimum.
+ * to the target weights, or `{buys: null, score: Infinity}` when nothing is
+ * bought, or an order misses its minimum.
  */
 export function evaluate(
   problem: Problem,
+  shares: readonly number[],
   funded: readonly number[],
 ): { buys: number[] | null; score: number } {
-  const values = fill(problem, funded, []);
+  const values = fill(problem, shares, funded, [], false);
   if (values === null) {
     return { buys: null, score: Infinity };
   }
 
-  const buys = roundOrders(
-    problem,
-    values.map((value, index) => value - problem.holdings[index]!),
+  const amounts = splitAmount(
+    problem.budget - sum(shares),
+    funded.map((index) => values[index]! - problem.holdings[index]!),
   );
-  if (buys.some((buy, index) => buy > 0 && buy < minimumOrder(problem, index))) {
+  const buys = [...shares];
+  funded.forEach((index, rank) => {
+    buys[index] = amounts[rank]!;
+  });
+  if (buys.some((buy) => buy > 0 && buy < problem.minOrder)) {
     return { buys: null, score: Infinity };
   }
-  const score = trackingError(
-    problem.weights,
+  const score = distance(
+    problem,
     problem.holdings.map((holding, index) => holding + buys[index]!),
   );
   return { buys, score };
 }
 
-/**
- * Turns the continuous purchases into orders.
- *
- * A position with a share price gets whole shares, rounded down. What that
- * frees goes to the positions without one, split in whole units, and stays
- * unspent when there are none.
- */
-function roundOrders(problem: Problem, purchases: readonly number[]): number[] {
-  const wholeShares = purchases.map((purchase, index) => {
-    const price = problem.prices[index];
-    return price === undefined
-      ? 0
-      : Math.floor(purchase / price + SHARE_TOLERANCE) * price;
-  });
-  const byAmount = splitAmount(
-    problem.budget - sum(wholeShares),
-    purchases.map((purchase, index) =>
-      problem.prices[index] === undefined ? purchase : 0,
-    ),
-  );
-  return wholeShares.map((shares, index) => shares + byAmount[index]!);
+/** Tracking error against the portfolio plus the whole deposit, spent or not. */
+function distance(problem: Problem, values: readonly number[]): number {
+  return trackingError(problem.weights, values, sum(problem.holdings) + problem.budget);
 }
 
-/** Chi-square distance between the resulting weights and the targets. */
+/**
+ * Chi-square distance between the resulting weights and the targets.
+ *
+ * @param total - What the weights are shares of. Above the sum of `values`,
+ * the difference counts as money held back, off every target.
+ */
 export function trackingError(
   weights: readonly number[],
   values: readonly number[],
+  total: number,
 ): number {
-  const total = sum(values);
   if (total <= 0) {
     return 0;
   }

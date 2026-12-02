@@ -26,7 +26,10 @@ export interface PositionPlan {
   readonly buy: number;
   /** Price of one share; absent when the position is bought by amount. */
   readonly price?: number;
-  /** Has a share price and is below target, yet gets nothing: no whole share fits. */
+  /**
+   * Has a share price and is below target, yet gets nothing because the shares
+   * that reach the minimum order cost more than the whole deposit.
+   */
   readonly waiting: boolean;
   /** Share of the portfolio held before this round. */
   readonly currentPct: number;
