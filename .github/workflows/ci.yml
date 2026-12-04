@@ -1,5 +1,7 @@
 name: CI
 
+# Every pull request runs, whatever it changes, so a required check never waits
+# for a run that a path filter skipped.
 on:
   pull_request:
   push:
@@ -9,21 +11,30 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels the older run. On main a run that has
+# started always finishes, so a deploy is never cut off. One still waiting is
+# replaced by a newer one, which carries the later commit anyway.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
+      - run: npm ci --no-audit --no-fund
       - run: npm run lint
       - run: npm run format:check
       - run: npm run test
       - run: npm run build
       - uses: actions/upload-pages-artifact@v5
+        if: github.ref == 'refs/heads/main'
         with:
           path: dist
 
