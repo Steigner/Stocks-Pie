@@ -49,7 +49,9 @@ export function PositionEditor({
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
+    // The share price is set on the Invest screen, so editing must not drop it.
     const edited: Position = {
+      ...position,
       ticker: ticker.trim(),
       name: name.trim(),
       holding: Math.trunc(Number(holding) || 0),

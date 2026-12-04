@@ -25,10 +25,13 @@ function buys(plan: PurchasePlan): number[] {
   return plan.positions.map((position) => position.buy);
 }
 
+/** Measured against the portfolio plus the whole deposit, as the search does. */
 function scoreOf(plan: PurchasePlan): number {
+  const values = plan.positions.map((position) => position.holding + position.buy);
   return trackingError(
     plan.positions.map((position) => position.targetPct),
-    plan.positions.map((position) => position.holding + position.buy),
+    values,
+    values.reduce((total, value) => total + value, 0) + plan.leftover,
   );
 }
 
@@ -52,18 +55,6 @@ function choice<T>(random: () => number, options: readonly T[]): T {
   return options[randomInt(random, 0, options.length - 1)]!;
 }
 
-function* combinations(pool: readonly number[], size: number): Generator<number[]> {
-  if (size === 0) {
-    yield [];
-    return;
-  }
-  for (let i = 0; i <= pool.length - size; i += 1) {
-    for (const rest of combinations(pool.slice(i + 1), size - 1)) {
-      yield [pool[i]!, ...rest];
-    }
-  }
-}
-
 function bestByExhaustiveSearch(
   positions: readonly Position[],
   budget: number,
@@ -84,16 +75,37 @@ function bestByExhaustiveSearch(
     holdings: positions.map((position) => position.holding),
     budget,
     minOrder,
+    prices: positions.map((position) => position.price),
     pool: underweight,
   };
   let best = Infinity;
-  const maxSize = Math.min(positions.length, Math.floor(budget / minOrder));
-  for (let size = 1; size <= maxSize; size += 1) {
-    for (const subset of combinations(problem.pool, size)) {
-      const { score } = evaluate(problem, subset);
-      best = Math.min(best, score);
+  const shares = positions.map(() => 0);
+  const funded: number[] = [];
+  // Every share count that fits the budget, and every subset of the positions
+  // without a price, which split what is left.
+  const visit = (rank: number, spent: number): void => {
+    if (rank === underweight.length) {
+      best = Math.min(best, evaluate(problem, shares, funded).score);
+      return;
     }
-  }
+    const index = underweight[rank]!;
+    const { price } = positions[index]!;
+    visit(rank + 1, spent);
+    if (price === undefined) {
+      funded.push(index);
+      visit(rank + 1, spent);
+      funded.pop();
+      return;
+    }
+    let count = Math.max(1, Math.ceil(minOrder / price));
+    while (spent + count * price <= budget) {
+      shares[index] = count * price;
+      visit(rank + 1, spent + count * price);
+      count += 1;
+    }
+    shares[index] = 0;
+  };
+  visit(0, 0);
   return best;
 }
 
@@ -250,6 +262,206 @@ describe('planPurchases', () => {
   );
 });
 
+describe('planPurchases with share prices', () => {
+  const SMALL_MIN_ORDER = 1_000;
+
+  it('buys a position with a price in whole shares and hands the rest to the others', () => {
+    const positions: Position[] = [
+      { name: 'Priced', ticker: 'AAA', targetPct: 50.0, holding: 0, price: 3_000 },
+      { name: 'Free', ticker: 'BBB', targetPct: 50.0, holding: 0 },
+    ];
+
+    const plan = planPurchases(positions, 20_000, SMALL_MIN_ORDER);
+
+    expect(buys(plan)).toEqual([9_000, 11_000]);
+    expect(plan.leftover).toBe(0);
+    expect(plan.positions[0]!.price).toBe(3_000);
+    expect(plan.positions[1]!.price).toBeUndefined();
+  });
+
+  it('picks the share count that fits best, not just the one rounded down', () => {
+    const positions: Position[] = [
+      { name: 'Priced', ticker: 'AAA', targetPct: 50.0, holding: 0, price: 3_000 },
+      { name: 'Free', ticker: 'BBB', targetPct: 50.0, holding: 0 },
+    ];
+
+    const plan = planPurchases(positions, 11_800, SMALL_MIN_ORDER);
+
+    expect(buys(plan)).toEqual([6_000, 5_800]);
+  });
+
+  it('keeps money only where one more share would overshoot', () => {
+    const positions: Position[] = [
+      { name: 'Cheap', ticker: 'AAA', targetPct: 50.0, holding: 0, price: 1_000 },
+      { name: 'Dear', ticker: 'BBB', targetPct: 50.0, holding: 0, price: 10_000 },
+    ];
+
+    const plan = planPurchases(positions, 24_000, SMALL_MIN_ORDER);
+
+    expect(buys(plan)).toEqual([12_000, 10_000]);
+    expect(plan.leftover).toBe(2_000);
+  });
+
+  it('skips rather than waits when a share fits the deposit but overshoots the target', () => {
+    const positions: Position[] = [
+      { name: 'Tiny', ticker: 'AAA', targetPct: 2.0, holding: 0, price: 3_000 },
+      { name: 'Rest', ticker: 'BBB', targetPct: 98.0, holding: 0 },
+    ];
+
+    const plan = planPurchases(positions, 100_000, MIN_ORDER);
+
+    expect(buys(plan)).toEqual([0, 100_000]);
+    expect(plan.positions[0]!.waiting).toBe(false);
+  });
+
+  it('tells a position to wait when one share costs more than the budget', () => {
+    const positions: Position[] = [
+      { name: 'Dear', ticker: 'AAA', targetPct: 40.0, holding: 50_000, price: 16_000 },
+      { name: 'Over', ticker: 'BBB', targetPct: 60.0, holding: 100_000 },
+    ];
+
+    const plan = planPurchases(positions, 4_000, SMALL_MIN_ORDER);
+
+    expect(buys(plan)).toEqual([0, 0]);
+    expect(plan.leftover).toBe(4_000);
+    expect(plan.positions.map((position) => position.waiting)).toEqual([true, false]);
+  });
+
+  it('keeps investing in the others while one position waits', () => {
+    const positions: Position[] = [
+      { name: 'Dear', ticker: 'AAA', targetPct: 40.0, holding: 0, price: 16_000 },
+      { name: 'Cheap', ticker: 'BBB', targetPct: 30.0, holding: 0 },
+      { name: 'Cheaper', ticker: 'CCC', targetPct: 30.0, holding: 0 },
+    ];
+
+    const plan = planPurchases(positions, 10_000, SMALL_MIN_ORDER);
+
+    expect(buys(plan)).toEqual([0, 5_000, 5_000]);
+    expect(plan.leftover).toBe(0);
+    expect(plan.positions.map((position) => position.waiting)).toEqual([
+      true,
+      false,
+      false,
+    ]);
+  });
+
+  it('keeps the money whole shares cannot use', () => {
+    const positions: Position[] = [
+      { name: 'A', ticker: 'AAA', targetPct: 50.0, holding: 0, price: 10_000 },
+      { name: 'B', ticker: 'BBB', targetPct: 50.0, holding: 0, price: 10_000 },
+    ];
+
+    const plan = planPurchases(positions, 25_000, SMALL_MIN_ORDER);
+
+    expect(buys(plan)).toEqual([10_000, 10_000]);
+    expect(plan.invested).toBe(20_000);
+    expect(plan.leftover).toBe(5_000);
+    expect(plan.positions.some((position) => position.waiting)).toBe(false);
+  });
+
+  it('does not mark a position that is already on target as waiting', () => {
+    const positions: Position[] = [
+      { name: 'Full', ticker: 'AAA', targetPct: 50.0, holding: 100_000, price: 16_000 },
+      { name: 'Low', ticker: 'BBB', targetPct: 50.0, holding: 90_000 },
+    ];
+
+    const plan = planPurchases(positions, 4_000, SMALL_MIN_ORDER);
+
+    expect(plan.positions[0]!.waiting).toBe(false);
+    expect(buys(plan)).toEqual([0, 4_000]);
+  });
+
+  it('does not mark a position as waiting when the budget is below the minimum order', () => {
+    const positions: Position[] = [
+      { name: 'Dear', ticker: 'AAA', targetPct: 100.0, holding: 0, price: 16_000 },
+    ];
+
+    const plan = planPurchases(positions, 4_000, MIN_ORDER);
+
+    expect(plan.leftover).toBe(4_000);
+    expect(plan.positions[0]!.waiting).toBe(false);
+  });
+
+  it('also waits when the shares that reach the minimum order cost more than the budget', () => {
+    const positions: Position[] = [
+      { name: 'Cheap', ticker: 'AAA', targetPct: 100.0, holding: 0, price: 3_000 },
+    ];
+
+    const plan = planPurchases(positions, 4_000, 3_500);
+
+    expect(buys(plan)).toEqual([0]);
+    expect(plan.leftover).toBe(4_000);
+    expect(plan.positions[0]!.waiting).toBe(true);
+  });
+
+  it('does not wait once a share is bought', () => {
+    const positions: Position[] = [
+      { name: 'Cheap', ticker: 'AAA', targetPct: 100.0, holding: 0, price: 3_000 },
+    ];
+
+    const plan = planPurchases(positions, 4_000, SMALL_MIN_ORDER);
+
+    expect(buys(plan)).toEqual([3_000]);
+    expect(plan.positions[0]!.waiting).toBe(false);
+  });
+
+  it('raises the minimum order to whole shares', () => {
+    const positions: Position[] = [
+      { name: 'Small', ticker: 'AAA', targetPct: 5.0, holding: 0, price: 3_000 },
+      { name: 'Rest', ticker: 'BBB', targetPct: 95.0, holding: 0 },
+    ];
+
+    const plan = planPurchases(positions, 100_000, MIN_ORDER);
+
+    const bought = plan.positions[0]!.buy;
+    expect(bought === 0 || bought >= 6_000).toBe(true);
+    expect(bought % 3_000).toBe(0);
+  });
+
+  it.each(Array.from({ length: 120 }, (_, seed) => seed))(
+    'matches exhaustive search over share counts (seed %i)',
+    (seed) => {
+      const random = mulberry32(1_000 + seed);
+      const size = randomInt(random, 2, 7);
+      const budget = choice(random, [5_000, 8_000, 20_000, 50_000, 100_000, 300_000]);
+      const rawWeights = Array.from({ length: size }, () =>
+        choice(random, [1.0, 2.5, 5.0, 10.0, 20.0, 40.0]),
+      );
+      const scale = rawWeights.reduce((total, weight) => total + weight, 0);
+      const positions: Position[] = rawWeights.map((weight, index) => {
+        // How many shares the whole budget buys, so the exhaustive search stays
+        // small; 0 leaves the position without a price.
+        const sharesInBudget = choice(random, [0, 0, 0.6, 1.5, 3, 7]);
+        return {
+          name: `P${index}`,
+          ticker: `T${index}`,
+          targetPct: (weight / scale) * 100,
+          holding: choice(random, [0, 0, randomInt(random, 0, 200_000)]),
+          ...(sharesInBudget === 0
+            ? {}
+            : { price: Math.round(budget / sharesInBudget) }),
+        };
+      });
+
+      const plan = planPurchases(positions, budget, MIN_ORDER);
+      const best = bestByExhaustiveSearch(positions, budget, MIN_ORDER);
+
+      expect(scoreOf(plan)).toBeLessThanOrEqual(best + 1e-6);
+      expect(plan.invested + plan.leftover).toBe(budget);
+      plan.positions.forEach((position, index) => {
+        const { price } = positions[index]!;
+        if (price !== undefined) {
+          expect(position.buy % price).toBe(0);
+        }
+        expect(position.buy === 0 || position.buy >= MIN_ORDER).toBe(true);
+      });
+      if (plan.positions.some((item) => item.buy > 0 && item.price === undefined)) {
+        expect(plan.leftover).toBe(0);
+      }
+    },
+  );
+});
+
 describe('waterFill', () => {
   it('spreads the total and respects every floor', () => {
     const values = waterFill([50.0, 30.0, 20.0], [0.0, 40_000.0, 0.0], 100_000);
@@ -322,6 +534,16 @@ describe('validatePosition', () => {
       { ticker: 'BBB', targetPct: 10, holding: -1 },
       "A holding can't be negative.",
       'negativeHolding',
+    ],
+    [
+      { ticker: 'BBB', targetPct: 10, holding: 0, price: 0 },
+      'A share price must be a whole number above 0.',
+      'invalidPrice',
+    ],
+    [
+      { ticker: 'BBB', targetPct: 10, holding: 0, price: 12.5 },
+      'A share price must be a whole number above 0.',
+      'invalidPrice',
     ],
   ])('rejects %o', (fields, message, code) => {
     const position = { name: '', ...fields };

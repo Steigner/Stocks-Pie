@@ -12,6 +12,7 @@ import {
   gapPct,
   orderedPositions,
   skippedPositions,
+  waitingPositions,
 } from '../domain/types';
 import { usePortfolio } from '../state/PortfolioContext';
 import { useTranslation } from '../useTranslation';
@@ -22,11 +23,13 @@ function PlanRow({
   name,
   amount,
   detail,
+  note,
 }: {
   ticker: string;
   name: string;
   amount: string;
   detail: string;
+  note?: string;
 }) {
   return (
     <li className={styles.row}>
@@ -35,6 +38,7 @@ function PlanRow({
         <span className={styles.name}>{name}</span>
       </span>
       <span className={styles.amount}>{amount}</span>
+      {note && <span className={styles.detail}>{note}</span>}
       <span className={styles.detail}>{detail}</span>
     </li>
   );
@@ -43,7 +47,7 @@ function PlanRow({
 export function InvestScreen() {
   const { text, formatMoney, formatPct, formatSignedPct, validationMessage } =
     useTranslation();
-  const { portfolio, confirmRound } = usePortfolio();
+  const { portfolio, confirmRound, setSharePrice } = usePortfolio();
   const [budgetInput, setBudgetInput] = useState(0);
   const [confirmation, setConfirmation] = useState<number | null>(null);
 
@@ -100,6 +104,10 @@ export function InvestScreen() {
 
   const orders = plan ? orderedPositions(plan) : [];
   const skipped = plan ? skippedPositions(plan) : [];
+  const waiting = plan ? waitingPositions(plan) : [];
+  const rows = plan
+    ? plan.positions.filter((item) => item.buy > 0 || item.waiting)
+    : [];
 
   return (
     <div className={styles.screen}>
@@ -130,103 +138,164 @@ export function InvestScreen() {
             setConfirmation(null);
           }}
         />
+        <details className={styles.prices}>
+          <summary>
+            {text.sharePrices(portfolio.positions.filter((item) => item.price).length)}
+          </summary>
+          <p className={styles.foldText}>{text.sharePricesHelp(currency)}</p>
+          <ul className={styles.priceRows}>
+            {portfolio.positions.map((position) => (
+              <li key={position.ticker}>
+                <label className={styles.priceRow}>
+                  <span className={styles.identity}>
+                    <span className={styles.ticker}>{position.ticker}</span>
+                    <span className={styles.name}>{position.name}</span>
+                  </span>
+                  <input
+                    className={styles.priceInput}
+                    type="number"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    min={1}
+                    step={1}
+                    placeholder={text.optional}
+                    value={position.price ?? ''}
+                    onChange={(event) => {
+                      setSharePrice(
+                        position.ticker,
+                        Math.max(0, Math.trunc(event.target.valueAsNumber || 0)),
+                      );
+                      setConfirmation(null);
+                    }}
+                  />
+                </label>
+              </li>
+            ))}
+          </ul>
+        </details>
       </div>
 
       {plan && plan.leftover > 0 && (
         <Banner tone="warning">
-          {text.belowMinimum(
-            formatMoney(plan.leftover, currency),
-            formatMoney(portfolio.minOrder, currency),
-          )}
+          {budgetInput < portfolio.minOrder
+            ? text.belowMinimum(
+                formatMoney(plan.leftover, currency),
+                formatMoney(portfolio.minOrder, currency),
+              )
+            : text.leftover(formatMoney(plan.leftover, currency))}
         </Banner>
       )}
 
-      {plan && plan.leftover === 0 && (
+      {plan && rows.length > 0 && (
         <div className={styles.result}>
-          <div className={styles.summary}>
-            <div className={styles.metrics}>
-              <Metric label={text.buying} value={text.positionCount(orders.length)} />
-              <Metric
-                label={text.drift}
-                value={formatPct(plan.driftAfterPct)}
-                delta={formatSignedPct(plan.driftAfterPct - plan.driftBeforePct)}
-                deltaDirection={
-                  plan.driftAfterPct - plan.driftBeforePct > 0 ? 'up' : 'down'
-                }
-              />
+          {orders.length > 0 && (
+            <div className={styles.summary}>
+              <div className={styles.metrics}>
+                <Metric label={text.buying} value={text.positionCount(orders.length)} />
+                <Metric
+                  label={text.drift}
+                  value={formatPct(plan.driftAfterPct)}
+                  delta={formatSignedPct(plan.driftAfterPct - plan.driftBeforePct)}
+                  deltaDirection={
+                    plan.driftAfterPct - plan.driftBeforePct > 0 ? 'up' : 'down'
+                  }
+                />
+              </div>
+              <Card className={styles.after}>
+                <h2 className={styles.sectionTitle}>{text.afterBuy}</h2>
+                <AllocationDonut
+                  label={text.afterBuyChart}
+                  positions={plan.positions.map((item) => ({
+                    ...item,
+                    targetPct: item.projectedPct,
+                  }))}
+                />
+              </Card>
             </div>
-            <Card className={styles.after}>
-              <h2 className={styles.sectionTitle}>{text.afterBuy}</h2>
-              <AllocationDonut
-                label={text.afterBuyChart}
-                positions={plan.positions.map((item) => ({
-                  ...item,
-                  targetPct: item.projectedPct,
-                }))}
-              />
-            </Card>
-          </div>
+          )}
 
           <div className={styles.details}>
-            {orders.length > 0 && (
-              <Card>
-                <h2 className={styles.sectionTitle}>{text.sendOrders}</h2>
-                <ul className={styles.rows}>
-                  {orders.map((order) => (
-                    <PlanRow
-                      key={order.ticker}
-                      ticker={order.ticker}
-                      name={order.name}
-                      amount={formatMoney(order.buy, currency)}
-                      detail={text.orderDetail(
-                        formatPct(order.currentPct),
-                        formatPct(order.projectedPct),
-                        formatPct(order.targetPct, null),
-                      )}
-                    />
-                  ))}
-                </ul>
-              </Card>
-            )}
-
-            {skipped.length > 0 && (
-              <Card>
-                <details className={styles.fold}>
-                  <summary>{text.skipped(skipped.length)}</summary>
-                  <p className={styles.foldText}>
-                    {text.skippedHelp(formatMoney(portfolio.minOrder, currency))}
-                  </p>
-                  <ul className={styles.rows}>
-                    {skipped.map((item) => (
-                      <PlanRow
-                        key={item.ticker}
-                        ticker={item.ticker}
-                        name={item.name}
-                        amount={formatMoney(item.holding, currency)}
-                        detail={text.skippedDetail(
-                          formatPct(item.currentPct),
-                          formatPct(item.targetPct, null),
-                          formatSignedPct(gapPct(item)),
-                        )}
-                      />
-                    ))}
-                  </ul>
-                </details>
-              </Card>
-            )}
-
             <Card>
-              <details className={styles.fold}>
-                <summary>{text.portfolioMoves}</summary>
-                <DriftChart plan={plan} />
-              </details>
+              <h2 className={styles.sectionTitle}>
+                {orders.length > 0 ? text.sendOrders : text.waiting(waiting.length)}
+              </h2>
+              <ul className={styles.rows}>
+                {rows.map((item) => (
+                  <PlanRow
+                    key={item.ticker}
+                    ticker={item.ticker}
+                    name={item.name}
+                    amount={item.waiting ? text.wait : formatMoney(item.buy, currency)}
+                    note={
+                      item.price === undefined
+                        ? undefined
+                        : item.waiting
+                          ? text.waitingNote(formatMoney(item.price, currency))
+                          : text.shares(
+                              item.buy / item.price,
+                              formatMoney(item.price, currency),
+                            )
+                    }
+                    detail={
+                      item.waiting
+                        ? text.skippedDetail(
+                            formatPct(item.currentPct),
+                            formatPct(item.targetPct, null),
+                            formatSignedPct(gapPct(item)),
+                          )
+                        : text.orderDetail(
+                            formatPct(item.currentPct),
+                            formatPct(item.projectedPct),
+                            formatPct(item.targetPct, null),
+                          )
+                    }
+                  />
+                ))}
+              </ul>
             </Card>
 
-            <div className={styles.confirm}>
-              <Button variant="primary" fullWidth onClick={handleConfirm}>
-                {text.confirmOrders}
-              </Button>
-            </div>
+            {orders.length > 0 && (
+              <>
+                {skipped.length > 0 && (
+                  <Card>
+                    <details className={styles.fold}>
+                      <summary>{text.skipped(skipped.length)}</summary>
+                      <p className={styles.foldText}>
+                        {text.skippedHelp(formatMoney(portfolio.minOrder, currency))}
+                      </p>
+                      <ul className={styles.rows}>
+                        {skipped.map((item) => (
+                          <PlanRow
+                            key={item.ticker}
+                            ticker={item.ticker}
+                            name={item.name}
+                            amount={formatMoney(item.holding, currency)}
+                            detail={text.skippedDetail(
+                              formatPct(item.currentPct),
+                              formatPct(item.targetPct, null),
+                              formatSignedPct(gapPct(item)),
+                            )}
+                          />
+                        ))}
+                      </ul>
+                    </details>
+                  </Card>
+                )}
+
+                <Card>
+                  <details className={styles.fold}>
+                    <summary>{text.portfolioMoves}</summary>
+                    <DriftChart plan={plan} />
+                  </details>
+                </Card>
+
+                <div className={styles.confirm}>
+                  <Button variant="primary" fullWidth onClick={handleConfirm}>
+                    {text.confirmOrders}
+                  </Button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

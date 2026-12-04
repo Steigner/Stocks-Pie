@@ -30,9 +30,37 @@ describe('save then load', () => {
 
     expect(loadPortfolioFromText(text)).toEqual(PORTFOLIO);
   });
+
+  it('keeps a share price, and leaves it out when a position has none', () => {
+    const priced: Portfolio = {
+      ...PORTFOLIO,
+      positions: [
+        { ...PORTFOLIO.positions[0]!, price: 16_000 },
+        PORTFOLIO.positions[1]!,
+      ],
+    };
+
+    const saved = JSON.parse(savePortfolioToText(priced));
+
+    expect(saved.positions[0].price).toBe(16_000);
+    expect('price' in saved.positions[1]).toBe(false);
+    expect(loadPortfolioFromText(savePortfolioToText(priced))).toEqual(priced);
+  });
 });
 
 describe('loadPortfolioFromText', () => {
+  it('loads a third-format file, which has no share prices', () => {
+    expect(loadPortfolioFromText(fileWith({ version: 3 }))).toEqual(PORTFOLIO);
+  });
+
+  it.each(['9', 0, -3, 1.5])('rejects the share price %j', (price) => {
+    const text = fileWith({
+      positions: [{ name: 'A', ticker: 'AAA', targetPct: 100, holding: 0, price }],
+    });
+
+    expect(() => loadPortfolioFromText(text)).toThrow(StoreError);
+  });
+
   it('migrates a first-format file, which keyed buys by position name', () => {
     const text = JSON.stringify({
       minOrderCzk: 5000,

@@ -28,6 +28,24 @@ export function replacePositions(
   return { positions, currency, minOrder, rounds: portfolio.rounds };
 }
 
+/** Sets the share price of one position, or removes it when `price` is 0. */
+export function withSharePrice(
+  portfolio: Portfolio,
+  ticker: string,
+  price: number,
+): Portfolio {
+  const positions = portfolio.positions.map((position) => {
+    if (position.ticker !== ticker) {
+      return position;
+    }
+    const { name, targetPct, holding } = position;
+    return price > 0
+      ? { ticker, name, targetPct, holding, price }
+      : { ticker, name, targetPct, holding };
+  });
+  return { ...portfolio, positions };
+}
+
 /** Rescales targets proportionally so they sum to exactly 100 percent. */
 export function normalizeTargets(positions: readonly Position[]): Position[] {
   const totalPct = positions.reduce((total, position) => total + position.targetPct, 0);

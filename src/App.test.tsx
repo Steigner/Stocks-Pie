@@ -63,6 +63,22 @@ async function investOneRound(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole('button', { name: "I've placed the orders" }));
 }
 
+function sharePriceField(ticker: string): HTMLElement {
+  return screen.getByLabelText(new RegExp(`^${ticker}`));
+}
+
+async function enterSharePrice(
+  user: ReturnType<typeof userEvent.setup>,
+  ticker: string,
+  price: string,
+) {
+  const summary = screen.getByText(/^Share prices/);
+  if (!summary.closest('details')?.open) {
+    await user.click(summary);
+  }
+  await user.type(sharePriceField(ticker), price);
+}
+
 describe('App', () => {
   afterEach(async () => {
     await cleanupWithHistory();
@@ -452,6 +468,147 @@ describe('App', () => {
 
     expect(await screen.findByText('Skipped this time (1)')).toBeInTheDocument();
     expect(screen.getByText('1 position')).toBeInTheDocument();
+  });
+
+  it('tells the user to wait for a share that costs more than the deposit', async () => {
+    const user = userEvent.setup();
+    const store = new InMemoryPortfolioStore({
+      ...PORTFOLIO,
+      positions: [
+        { name: 'Alfa Holding', ticker: 'ALFA', targetPct: 50, holding: 0 },
+        { name: 'Beta Works', ticker: 'BETA', targetPct: 50, holding: 0 },
+      ],
+    });
+    render(<App store={store} />);
+
+    await user.type(
+      await screen.findByLabelText('How much are you investing (CZK)'),
+      '10000',
+    );
+    await enterSharePrice(user, 'ALFA', '160000');
+
+    expect(sharePriceField('ALFA')).toHaveValue(160_000);
+    expect(screen.getByText('Share prices (1)')).toBeInTheDocument();
+    expect(screen.getByText('Wait')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'A share costs 160,000 CZK. Save up or wait for a bigger deposit.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText('1 position')).toBeInTheDocument();
+    expect(screen.queryByText(/Skipped this time/)).not.toBeInTheDocument();
+  });
+
+  it('saves a share price for next time, and keeps it after a round', async () => {
+    const user = userEvent.setup();
+    const store = new InMemoryPortfolioStore(PORTFOLIO);
+    render(<App store={store} />);
+
+    await user.type(
+      await screen.findByLabelText('How much are you investing (CZK)'),
+      '100000',
+    );
+    await enterSharePrice(user, 'ALFA', '3000');
+
+    await waitFor(() => expect(store.saved.at(-1)?.positions[0]?.price).toBe(3_000));
+    expect(store.saved.at(-1)?.positions[1]).not.toHaveProperty('price');
+
+    await user.click(screen.getByRole('button', { name: "I've placed the orders" }));
+
+    await waitFor(() => expect(store.saved.at(-1)?.rounds).toHaveLength(1));
+    expect(store.saved.at(-1)?.positions[0]?.price).toBe(3_000);
+    expect(sharePriceField('ALFA')).toHaveValue(3_000);
+  });
+
+  it('removes a share price when the field is emptied', async () => {
+    const user = userEvent.setup();
+    const store = new InMemoryPortfolioStore({
+      ...PORTFOLIO,
+      positions: [
+        { ...PORTFOLIO.positions[0]!, price: 3_000 },
+        PORTFOLIO.positions[1]!,
+      ],
+    });
+    render(<App store={store} />);
+
+    await user.click(await screen.findByText('Share prices (1)'));
+    await user.clear(sharePriceField('ALFA'));
+
+    await waitFor(() =>
+      expect(store.saved.at(-1)?.positions[0]).not.toHaveProperty('price'),
+    );
+    expect(screen.getByText('Share prices')).toBeInTheDocument();
+  });
+
+  it('keeps a share price when a position is edited in the editor', async () => {
+    const user = userEvent.setup();
+    const store = new InMemoryPortfolioStore({
+      ...PORTFOLIO,
+      positions: [
+        { ...PORTFOLIO.positions[0]!, price: 3_000 },
+        PORTFOLIO.positions[1]!,
+      ],
+    });
+    render(<App store={store} />);
+    await openPortfolio(user);
+
+    await user.click(screen.getByRole('button', { name: 'Edit ALFA' }));
+    const dialog = await screen.findByRole('dialog');
+    const holding = within(dialog).getByLabelText('Holding (CZK)');
+    await user.clear(holding);
+    await user.type(holding, '1234');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(store.saved.at(-1)?.positions[0]?.holding).toBe(1234));
+    expect(store.saved.at(-1)?.positions[0]?.price).toBe(3_000);
+  });
+
+  it('keeps the money that whole shares cannot use', async () => {
+    const user = userEvent.setup();
+    const store = new InMemoryPortfolioStore({
+      ...PORTFOLIO,
+      positions: [
+        { name: 'Alfa Holding', ticker: 'ALFA', targetPct: 50, holding: 0 },
+        { name: 'Beta Works', ticker: 'BETA', targetPct: 50, holding: 0 },
+      ],
+    });
+    render(<App store={store} />);
+
+    await user.type(
+      await screen.findByLabelText('How much are you investing (CZK)'),
+      '25000',
+    );
+    await enterSharePrice(user, 'ALFA', '10000');
+    await enterSharePrice(user, 'BETA', '10000');
+
+    expect(
+      await screen.findByText('5,000 CZK stays with you. Keep it for next time.'),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText('1 share at 10,000 CZK')).toHaveLength(2);
+  });
+
+  it('only explains a budget below the minimum order when that is the reason', async () => {
+    const user = userEvent.setup();
+    const store = new InMemoryPortfolioStore({
+      ...PORTFOLIO,
+      positions: [{ name: 'Alfa Holding', ticker: 'ALFA', targetPct: 100, holding: 0 }],
+    });
+    render(<App store={store} />);
+
+    await user.type(
+      await screen.findByLabelText('How much are you investing (CZK)'),
+      '10000',
+    );
+    await enterSharePrice(user, 'ALFA', '16000');
+
+    expect(
+      await screen.findByText('10,000 CZK stays with you. Keep it for next time.'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Wait (1)')).toBeInTheDocument();
+    expect(screen.queryByText(/less than the minimum order/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: "I've placed the orders" }),
+    ).not.toBeInTheDocument();
   });
 
   it('sends a first-time user to the Portfolio tab instead of an empty plan', async () => {

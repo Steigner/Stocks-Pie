@@ -44,6 +44,16 @@ contributors.
   the defaults for a new portfolio in
   [src/domain/portfolio.ts](src/domain/portfolio.ts): CZK and a minimum order of
   5,000.
+- A position may carry a share `price`. It is saved in `portfolio.json` so it is
+  there next time, and is changed in the "Share prices" fold on the Invest screen,
+  not in the position editor, which must keep it when it saves a position. A priced
+  position is only ever bought in whole shares, and one that is below target yet
+  gets nothing because those shares cost more than the deposit is marked "Wait".
+  Orders and waiting positions share one list. The search in
+  [src/domain/allocation.ts](src/domain/allocation.ts) branches on the share
+  count, and scores every plan against the portfolio plus the whole deposit, so
+  money left unspent counts as off target and the branch-and-bound cut-off stays
+  valid.
 - Only `src-tauri/app-icon.svg` is committed; `npx tauri icon` derives every
   other icon, locally and in the release workflow. Android's launcher icons land in
   `gen/android` and stay out of git.
